@@ -1,0 +1,36 @@
+# One container, one port. FrankenPHP (Caddy + PHP) serves Laravel and the built web app,
+# and forwards realtime traffic to the Node sync server.
+{
+	frankenphp
+	auto_https off
+	admin off
+}
+
+:{$PORT:8080} {
+	encode zstd gzip
+
+	# The CRDT lives in the sync server, so these go there.
+	@sync path_regexp ^/api/boards/[^/]+/(objects|versions)
+	handle @sync {
+		reverse_proxy 127.0.0.1:4000
+	}
+	handle /ws/* {
+		reverse_proxy 127.0.0.1:4000
+	}
+
+	handle /api/* {
+		root * /app/api/public
+		php_server
+	}
+
+	handle /up {
+		root * /app/api/public
+		php_server
+	}
+
+	handle {
+		root * /app/web
+		try_files {path} /index.html
+		file_server
+	}
+}
