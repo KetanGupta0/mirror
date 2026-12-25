@@ -2,8 +2,8 @@
 
 Needs PHP 8.3, MySQL/MariaDB and an HTTPS (sub)domain. No SSH, Node or Composer is needed on the host.
 
-1. **Get the package:** download `mirro-hostinger.zip` from the repository's Releases page
-   (or build it yourself with `./deploy/build-hostinger.sh`).
+1. **Get the package:** download `mirro-hostinger.zip` from the `hostinger-package` branch of this
+   repository (or build it yourself with `./deploy/build-hostinger.sh`).
 2. **PHP version:** in hPanel, set PHP to 8.3 for the website.
 3. **Database:** in hPanel > Databases > MySQL, create a database and a user. Note the database
    name, user and password (Hostinger adds a prefix such as `u123456789_`).

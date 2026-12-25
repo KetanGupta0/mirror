@@ -13,7 +13,6 @@ rsync -a --exclude vendor --exclude .env --exclude 'storage/logs/*' --exclude 's
   "$ROOT/apps/api/" "$WORK/mirro/"
 (cd "$WORK/mirro" && composer install --no-dev --optimize-autoloader --no-interaction --no-scripts && php artisan package:discover --ansi)
 cp "$ROOT/deploy/hostinger/root.htaccess" "$WORK/mirro/.htaccess"
-cp "$WORK/mirro/.env.example" "$WORK/mirro/.env.hostinger.example"
 rm -f "$OUT"
 (cd "$WORK/mirro" && zip -qr "$OUT" . -x '*.git*')
 echo "Built $OUT ($(du -h "$OUT" | cut -f1))"
