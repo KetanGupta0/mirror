@@ -9,6 +9,8 @@
         <span v-for="p in present" :key="p.clientId" class="avatar" :style="{ background: p.color }" :title="p.name">{{ p.name[0] }}</span>
       </div>
       <button v-if="role === 'owner'" @click="panel = 'share'">Share</button>
+      <select class="menu" @change="exportAs($event)"><option value="">Export</option><option value="png">PNG</option><option value="svg">SVG</option><option value="pdf">PDF</option></select>
+      <select v-if="canEdit" class="menu" @change="addTemplate($event)"><option value="">Templates</option><option value="retro">Retrospective</option><option value="journey">User journey</option></select>
       <button @click="panel = 'history'">History</button>
       <button class="bell" @click="openNotifications">🔔<span v-if="unread" class="dot">{{ unread }}</span></button>
     </header>
@@ -141,6 +143,8 @@ import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick, watch } 
 import { api, auth } from '../lib/api.js'
 import { connectBoard } from '../lib/board.js'
 import { CanvasView } from '../lib/canvas.js'
+import * as Y from 'yjs'
+import { exportPng, exportSvg, exportPdf, insertTemplate } from '../lib/export.js'
 
 const props = defineProps({ id: String })
 const stageEl = ref(null); const editorEl = ref(null)
@@ -324,6 +328,22 @@ async function restore (v) {
   await api(`/boards/${props.id}/versions/${v.id}/restore`, { method: 'POST' }); flash('Version restored for everyone'); loadVersions()
 }
 
+// ---------- export + templates ----------
+function exportAs (e) {
+  const kind = e.target.value; e.target.value = ''
+  const name = (info.value?.board?.name || 'mirro-board').replace(/[^\w-]+/g, '-')
+  if (kind === 'png') exportPng(board.objects, name)
+  if (kind === 'svg') exportSvg(board.objects, name)
+  if (kind === 'pdf') exportPdf(board.objects, name)
+}
+function addTemplate (e) {
+  const key = e.target.value; e.target.value = ''
+  if (!key) return
+  const c = view.viewportCenter()
+  insertTemplate(Y, board.doc, board.objects, key, { x: c.x - 480, y: c.y - 260 }, auth.user.id)
+  flash('Template added')
+}
+
 // ---------- share links ----------
 const links = ref([]); const shareRole = ref('editor')
 async function loadLinks () { links.value = await api(`/boards/${props.id}/share-links`) }
@@ -342,6 +362,7 @@ const linkUrl = l => `${location.origin}/join/${l.token}`
 .status.connected { color: #16a34a; } .status.disconnected { color: #d97706; }
 .people { display: flex; margin-left: auto; }
 .avatar { width: 28px; height: 28px; border-radius: 50%; color: #fff; display: grid; place-items: center; font-size: 13px; margin-left: -6px; border: 2px solid #fff; }
+.menu { width: auto; padding: 6px 8px; }
 .bell { position: relative; } .dot { position: absolute; top: -4px; right: -4px; background: var(--danger); color: #fff; font-size: 10px; border-radius: 99px; padding: 0 5px; }
 .tools { display: flex; flex-direction: column; gap: 6px; padding: 8px; background: #fff; border-right: 1px solid var(--line); }
 .tools button { width: 40px; height: 40px; padding: 0; font-size: 18px; }

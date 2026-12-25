@@ -62,10 +62,10 @@ Or run everything in one container: `docker compose up --build`, then open http:
 | M1 | Auth, workspaces, boards, roles enforced on the server, share links | Done |
 | M2 | Infinite pan/zoom; sticky, rect, ellipse, text, connector, frame; select, move, resize; per-user undo/redo | Done |
 | M3 | CRDT sync, live cursors and names, 10+ editors, reconnect and offline merge | Done |
-| M4 | Updates + snapshot compaction, version history with restore, fast load at 2,000 objects | Done (load measured below) |
+| M4 | Updates + snapshot compaction, version history with restore, fast load at 2,000 objects | Done: 2,000 objects sync in about 0.1 s locally (356 KB), see `apps/sync/scripts/load-test.js` |
 | M5 | Comments and @mentions on objects, notifications | Done |
 | M6 | AI cluster, text to diagram, board summary; async with progress; lands as a CRDT edit; undoable | Done |
-| G1 | Export PNG/SVG/PDF, templates | Not started |
+| G1 | Export PNG/SVG/PDF (PDF through the print dialog), retro and user-journey templates | Done |
 | G2 | Smooth panning at 2,000 objects | Done: off-screen objects are not drawn |
 | Bonus | Voice to stickies, AI critique, 2 instances with Redis | Not started |
 
@@ -94,6 +94,18 @@ cd apps/api && php artisan test            # roles, share links, mentions, eval 
 cd apps/sync && npm test                    # needs api + sync running with EVAL_HOOKS=true:
                                             # 6 concurrent editors, read-only roles, offline merge
 ```
+
+## Load test
+
+```bash
+cd apps/sync && API_URL=$URL SYNC_URL=$URL node scripts/load-test.js
+# created 2000 objects in 1506 ms
+# cold load: 2000 objects synced in 91 ms (355758 bytes)   <- local machine
+```
+
+## Deploy
+
+See [DEPLOY.md](DEPLOY.md): one Docker image plus Postgres, on a VPS or a free host.
 
 ## AI usage log
 

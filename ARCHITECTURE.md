@@ -93,4 +93,4 @@ other is missing, so offline and online edits merge.
   text, not a character-level merge. A `Y.Text` per object would fix it at more cost per object.
 - **Layout by code, content by the model:** the LLM only decides themes, nodes and summary; the
   server lays them out, so the result is always clean and editable.
-- **Not done:** export, templates, voice, AI critique, multi-instance realtime.
+- **Not done:** voice, AI critique, multi-instance realtime.
