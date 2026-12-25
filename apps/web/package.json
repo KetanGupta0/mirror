@@ -5,16 +5,13 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "node --test --test-concurrency=1 test/*.test.js"
   },
   "dependencies": {
     "konva": "^10.14.0",
     "vue": "^3.5.48",
-    "vue-router": "^5.7.6",
-    "y-indexeddb": "^9.0.12",
-    "y-protocols": "^1.0.7",
-    "y-websocket": "^3.1.0",
-    "yjs": "^13.6.33"
+    "vue-router": "^5.7.6"
   },
   "devDependencies": {
     "@vitejs/plugin-vue": "^6.1.2",

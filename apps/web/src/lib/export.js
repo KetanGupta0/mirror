@@ -27,7 +27,7 @@ function wrap (text, width, size) {
 
 export function toSvg (objects) {
   const objs = []
-  objects.forEach((m, id) => objs.push({ id, ...m.toJSON() }))
+  objects.forEach((d, id) => objs.push({ id, ...d }))
   const b = bounds(objs)
   const byId = Object.fromEntries(objs.map(o => [o.id, o]))
   const order = o => (o.type === 'frame' ? 0 : o.type === 'connector' ? 1 : 2)
@@ -106,25 +106,19 @@ export const TEMPLATES = {
 }
 
 /** Insert a template as one transaction, so one Ctrl+Z removes it. */
-export function insertTemplate (Y, doc, objects, key, at, userId) {
+export function insertTemplate (store, key, at, userId, newId) {
   const t = TEMPLATES[key]
-  const add = f => {
-    const m = new Y.Map()
-    for (const [k, v] of Object.entries({ z: Date.now() % 1e9, createdBy: userId, ...f })) m.set(k, v)
-    objects.set(crypto.randomUUID(), m)
-  }
-  doc.transact(() => {
+  store.transact(() => {
+    const frameIds = []
     t.frames.forEach((f, i) => {
       const x = Math.round(at.x + i * 320); const y = Math.round(at.y)
-      add({ type: 'frame', x, y, w: 300, h: 520, text: f.title, color: f.color })
-      f.notes.forEach((n, k) => add({ type: 'sticky', x: x + 50, y: y + 40 + k * 210, w: 200, h: 180, text: n, color: '#fef08a' }))
+      const fid = newId()
+      frameIds.push(fid)
+      store.set(fid, { type: 'frame', x, y, w: 300, h: 520, text: f.title, color: f.color, z: 0, createdBy: userId })
+      f.notes.forEach((n, k) => store.set(newId(), { type: 'sticky', x: x + 50, y: y + 40 + k * 210, w: 200, h: 180, text: n, color: '#fef08a', z: Date.now() % 1e9, createdBy: userId }))
     })
     if (key === 'journey') {
-      // Arrows between the stages
-      const frames = []
-      objects.forEach((m, id) => { if (m.get('type') === 'frame' && t.frames.some(f => f.title === m.get('text')) && m.get('y') === Math.round(at.y)) frames.push({ id, x: m.get('x') }) })
-      frames.sort((a, b) => a.x - b.x)
-      for (let i = 1; i < frames.length; i++) add({ type: 'connector', from: frames[i - 1].id, to: frames[i].id, x: 0, y: 0, w: 0, h: 0, text: '' })
+      for (let i = 1; i < frameIds.length; i++) store.set(newId(), { type: 'connector', from: frameIds[i - 1], to: frameIds[i], x: 0, y: 0, w: 0, h: 0, text: '' })
     }
   })
 }

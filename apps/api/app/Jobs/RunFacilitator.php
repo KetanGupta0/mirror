@@ -4,15 +4,15 @@ namespace App\Jobs;
 
 use App\Models\AiJob;
 use App\Services\Facilitator;
-use App\Services\SyncClient;
+use App\Services\BoardDoc;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Throwable;
 
 /**
- * Runs on the queue worker, so the request returns at once and the UI polls progress.
- * The result is applied by the sync server as a normal CRDT transaction (origin "ai"),
- * which every browser receives live and which can be undone.
+ * Runs after the HTTP response is sent (shared hosting has no queue daemon), so the request
+ * returns at once and the UI polls progress. The result is written as normal CRDT writes,
+ * which every browser receives on its next sync, and which can be undone.
  */
 class RunFacilitator implements ShouldQueue
 {
@@ -23,11 +23,14 @@ class RunFacilitator implements ShouldQueue
 
     public function __construct(public string $jobId) {}
 
-    public function handle(Facilitator $ai, SyncClient $sync): void
+    public function handle(Facilitator $ai, BoardDoc $doc): void
     {
         $job = AiJob::findOrFail($this->jobId);
+        if ($job->status !== 'queued') {
+            return; // already picked up by another request
+        }
         $job->step(15, 'Reading the board');
-        $objects = collect($sync->objects($job->board_id));
+        $objects = collect($doc->objects($job->board_id))->map(fn ($d, $id) => ['id' => $id, ...$d])->values();
         $in = $job->input ?? [];
 
         $job->step(40, 'Thinking');
@@ -38,8 +41,18 @@ class RunFacilitator implements ShouldQueue
         };
 
         $job->step(80, 'Placing it on the board');
-        $applied = $sync->applyAi($job->board_id, $job->id, $ops);
+        $applied = $doc->applyAi($job->board_id, $job->id, $ops);
         $job->update(['status' => 'done', 'progress' => 100, 'message' => 'Done', 'result' => $applied]);
+    }
+
+    /** Run now, in this process, recording any error on the job. */
+    public static function runNow(string $jobId): void
+    {
+        try {
+            app()->call([new self($jobId), 'handle']);
+        } catch (Throwable $e) {
+            (new self($jobId))->failed($e);
+        }
     }
 
     public function failed(?Throwable $e): void

@@ -99,6 +99,9 @@ return [
 
     'key' => env('APP_KEY'),
 
+    // One-time web installer for hosting without SSH (see routes/web.php)
+    'install_key' => env('INSTALL_KEY'),
+
     'previous_keys' => [
         ...array_filter(
             explode(',', (string) env('APP_PREVIOUS_KEYS', ''))

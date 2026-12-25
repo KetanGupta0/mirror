@@ -53,27 +53,35 @@ return new class extends Migration
             $table->timestamps();
         });
 
-        // CRDT storage, written by the sync server.
-        // board_updates: every incremental Yjs update, in order.
-        Schema::create('board_updates', function (Blueprint $table) {
-            $table->bigIncrements('seq');
-            $table->uuid('board_id')->index();
-            $table->binary('data');
-            $table->timestamp('created_at')->useCurrent();
+        // CRDT storage. The board state is a last-writer-wins map of objects and fields:
+        // every field carries the timestamp (hybrid logical clock) of the write that set it.
+        // board_objects is the merged state (the snapshot); board_ops is the ordered log of
+        // accepted writes that browsers poll for.
+        Schema::create('board_objects', function (Blueprint $table) {
+            $table->foreignUuid('board_id')->constrained()->cascadeOnDelete();
+            $table->string('object_id', 64);
+            $table->json('data');
+            $table->json('clocks');
+            $table->unsignedBigInteger('updated_seq')->default(0);
+            $table->primary(['board_id', 'object_id']);
         });
-        // board_snapshots: one compacted Yjs state per board; covers all updates up to last_seq.
-        Schema::create('board_snapshots', function (Blueprint $table) {
-            $table->uuid('board_id')->primary();
-            $table->binary('data');
-            $table->unsignedBigInteger('last_seq');
-            $table->timestamp('updated_at')->useCurrent();
+        Schema::create('board_ops', function (Blueprint $table) {
+            $table->bigIncrements('seq');
+            $table->uuid('board_id');
+            $table->string('object_id', 64);
+            $table->string('field', 32);
+            $table->json('value')->nullable();
+            $table->string('ts', 48);
+            $table->string('client_id', 40);
+            $table->timestamp('created_at')->useCurrent();
+            $table->index(['board_id', 'seq']);
         });
         // board_versions: named points in history that can be restored.
         Schema::create('board_versions', function (Blueprint $table) {
             $table->id();
-            $table->uuid('board_id')->index();
+            $table->foreignUuid('board_id')->constrained()->cascadeOnDelete();
             $table->string('label')->nullable();
-            $table->binary('data');
+            $table->longText('data');
             $table->unsignedInteger('object_count')->default(0);
             $table->foreignId('created_by')->nullable()->constrained('users')->nullOnDelete();
             $table->timestamp('created_at')->useCurrent();
@@ -115,7 +123,7 @@ return new class extends Migration
 
     public function down(): void
     {
-        foreach (['ai_jobs', 'notifications', 'comments', 'board_versions', 'board_snapshots', 'board_updates', 'share_links', 'board_members', 'boards', 'workspace_members', 'workspaces'] as $t) {
+        foreach (['ai_jobs', 'notifications', 'comments', 'board_versions', 'board_ops', 'board_objects', 'share_links', 'board_members', 'boards', 'workspace_members', 'workspaces'] as $t) {
             Schema::dropIfExists($t);
         }
     }

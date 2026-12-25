@@ -1,7 +1,7 @@
-// Konva renderer for the board. It never owns the data: it reads the Yjs map of objects,
-// draws it, and turns user gestures (create, drag, resize, connect) into Yjs edits.
+// Konva renderer for the board. It never owns the data: it reads the board's CRDT store,
+// draws it, and turns user gestures (create, drag, resize, connect) into CRDT writes.
 import Konva from 'konva'
-import * as Y from 'yjs'
+import { randomId } from './crdt.js'
 
 Konva.pixelRatio = Math.min(window.devicePixelRatio || 1, 2)
 
@@ -15,10 +15,8 @@ const DEFAULTS = {
 const MIN = 30
 
 export class CanvasView {
-  constructor (container, { doc, objects, awareness, readOnly, onSelect, onEditText, onView }) {
-    this.doc = doc
-    this.objects = objects
-    this.awareness = awareness
+  constructor (container, { store, readOnly, onSelect, onEditText, onView }) {
+    this.store = store
     this.readOnly = readOnly
     this.onSelect = onSelect || (() => {})
     this.onEditText = onEditText || (() => {})
@@ -45,8 +43,8 @@ export class CanvasView {
     this.resizeObserver.observe(container)
 
     this.pending = false
-    this.objects.observeDeep(() => this.schedule())
-    this.awareness.on('change', () => this.drawCursors())
+    store.on('change', () => this.schedule())
+    store.on('presence', () => this.drawCursors())
     this.drawGrid()
     this.schedule()
   }
@@ -123,8 +121,8 @@ export class CanvasView {
   render () {
     const seen = new Set()
     const items = []
-    this.objects.forEach((m, id) => {
-      const o = { id, ...m.toJSON() }
+    this.store.forEach((d, id) => {
+      const o = { id, ...d }
       seen.add(id)
       items.push(o)
     })
@@ -269,16 +267,15 @@ export class CanvasView {
 
   drawCursors () {
     this.cursorLayer.destroyChildren()
-    const me = this.awareness.clientID
     const s = this.stage.scaleX()
-    this.awareness.getStates().forEach((st, id) => {
-      if (id === me || !st.cursor || !st.user) return
-      const g = new Konva.Group({ x: st.cursor.x, y: st.cursor.y, scale: { x: 1 / s, y: 1 / s } })
-      g.add(new Konva.Line({ points: [0, 0, 0, 18, 5, 13, 12, 13], closed: true, fill: st.user.color, stroke: '#fff', strokeWidth: 1 }))
-      const t = new Konva.Text({ text: st.user.name, x: 12, y: 16, fontSize: 12, fill: '#fff', padding: 4 })
-      g.add(new Konva.Rect({ x: 12, y: 16, width: t.width(), height: t.height(), fill: st.user.color, cornerRadius: 4 }), t)
+    for (const p of this.store.peers) {
+      if (!p.cursor) continue
+      const g = new Konva.Group({ x: p.cursor.x, y: p.cursor.y, scale: { x: 1 / s, y: 1 / s } })
+      g.add(new Konva.Line({ points: [0, 0, 0, 18, 5, 13, 12, 13], closed: true, fill: p.color, stroke: '#fff', strokeWidth: 1 }))
+      const t = new Konva.Text({ text: p.name, x: 12, y: 16, fontSize: 12, fill: '#fff', padding: 4 })
+      g.add(new Konva.Rect({ x: 12, y: 16, width: t.width(), height: t.height(), fill: p.color, cornerRadius: 4 }), t)
       this.cursorLayer.add(g)
-    })
+    }
     this.cursorLayer.batchDraw()
   }
 
@@ -359,33 +356,29 @@ export class CanvasView {
   writePositions () {
     if (!this.drag) return
     const list = [this.drag.lead, ...this.drag.others.map(o => o.n)]
-    this.doc.transact(() => {
-      for (const n of list) {
-        const m = this.objects.get(n.id())
-        if (m) { m.set('x', Math.round(n.x())); m.set('y', Math.round(n.y())) }
-      }
+    this.store.transact(() => {
+      for (const n of list) if (this.store.has(n.id())) this.store.set(n.id(), { x: Math.round(n.x()), y: Math.round(n.y()) })
     })
   }
 
   transformEnd () {
-    this.doc.transact(() => {
+    this.store.transact(() => {
       for (const n of this.tr.nodes()) {
-        const m = this.objects.get(n.id())
-        if (!m) continue
+        if (!this.store.has(n.id())) continue
         const d = n.getAttr('data')
-        m.set('x', Math.round(n.x())); m.set('y', Math.round(n.y()))
-        m.set('w', Math.max(MIN, Math.round(d.w * n.scaleX()))); m.set('h', Math.max(MIN, Math.round(d.h * n.scaleY())))
+        this.store.set(n.id(), {
+          x: Math.round(n.x()), y: Math.round(n.y()),
+          w: Math.max(MIN, Math.round(d.w * n.scaleX())), h: Math.max(MIN, Math.round(d.h * n.scaleY())),
+        })
       }
     })
   }
 
   create (fields) {
-    const id = crypto.randomUUID()
+    const id = newId()
     {
-      const m = new Y.Map()
       const z = Date.now() % 1e9
-      for (const [k, v] of Object.entries({ ...DEFAULTS[fields.type], z, createdBy: this.awareness.getLocalState()?.user?.id, ...fields })) m.set(k, v)
-      this.objects.set(id, m)
+      this.store.set(id, { ...DEFAULTS[fields.type], z, createdBy: this.store.user?.id, ...fields })
       this.connectFrom = null
       this.setTool('select')
       this.onToolReset?.()
@@ -427,7 +420,7 @@ export class CanvasView {
 
     st.on('mousemove touchmove', () => {
       const p = this.world()
-      this.awareness.setLocalStateField('cursor', { x: Math.round(p.x), y: Math.round(p.y) })
+      this.store.setCursor({ x: Math.round(p.x), y: Math.round(p.y) })
       if (this.marqueeStart) {
         const a = this.marqueeStart
         this.marquee.setAttrs({ x: Math.min(a.x, p.x), y: Math.min(a.y, p.y), width: Math.abs(p.x - a.x), height: Math.abs(p.y - a.y) })
@@ -456,7 +449,7 @@ export class CanvasView {
       if (this.connectFrom) { this.preview.visible(false); this.ui.batchDraw(); setTimeout(() => { this.connectFrom = null }, 0) }
     })
 
-    st.container().addEventListener('mouseleave', () => this.awareness.setLocalStateField('cursor', null))
+    st.container().addEventListener('mouseleave', () => this.store.setCursor(null))
     window.addEventListener('keydown', this.onKeyDown = e => {
       if (e.code === 'Space' && !isTyping(e) && !this.spaceDown) { this.spaceDown = true; this.syncDraggable(); st.container().style.cursor = 'grab' }
     })
@@ -485,3 +478,5 @@ function edgePoint (b, toward) {
   return { x: c.x + dx * t, y: c.y + dy * t }
 }
 function isTyping (e) { return ['INPUT', 'TEXTAREA'].includes(e.target?.tagName) }
+
+export const newId = () => (globalThis.crypto?.randomUUID ? crypto.randomUUID() : randomId(24))

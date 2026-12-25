@@ -1,7 +1,0 @@
-**/node_modules
-**/dist
-apps/api/vendor
-apps/api/.env
-apps/api/storage/logs/*
-apps/api/database/database.sqlite
-.git

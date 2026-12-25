@@ -1,59 +1,49 @@
 # Mirro
 
 A realtime collaborative whiteboard with an AI facilitator. Many people edit one infinite canvas at
-once without conflicts (Yjs CRDT), offline edits merge when you reconnect, and an AI facilitator
+once without conflicts (a CRDT), offline edits merge when you reconnect, and an AI facilitator
 clusters sticky notes into themes, turns text into diagrams and summarises the board.
 
-Built for India AI Open 2026, Round 2 (Full Stack Developer, Scale).
+Built for India AI Open 2026, Round 2 (Full Stack Developer, Scale). It runs on plain PHP shared
+hosting: no Node, WebSockets or background daemon are needed on the server.
 
 - **Live link:** _added at deploy_
 - **Test logins:** _added at deploy_ (one per role: owner, editor, commenter, viewer)
 
 ## What's inside
 
-| App | Stack | Job |
+| Part | Stack | Job |
 |---|---|---|
-| `apps/web` | Vue 3, Vite, Konva, Yjs, y-websocket, y-indexeddb | Canvas client, offline copy in IndexedDB |
-| `apps/sync` | Node 22, ws, Yjs, y-protocols, Postgres | Realtime sync server, persistence, objects API, version restore, AI edits |
-| `apps/api` | Laravel 13, Sanctum, Postgres, queue | Auth, workspaces, roles, share links, comments, mentions, notifications, AI worker |
+| `apps/web` | Vue 3, Vite, Konva | Canvas client, CRDT replica in the browser, offline copy in local storage |
+| `apps/api` | Laravel 13, Sanctum, MySQL/MariaDB | Auth, workspaces, roles, share links, CRDT merge + sync, test hooks, versions, comments, mentions, notifications, AI facilitator |
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the diagram, data model and trade-offs.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the diagram, data model and trade-offs, and
+[DEPLOY.md](DEPLOY.md) for shared hosting.
 
 ## Run it locally
 
-Requirements: PHP 8.3 with `pdo_pgsql`, Composer, Node 22, Postgres 16.
+Requirements: PHP 8.3 with `pdo_mysql`, Composer, Node 22, MySQL or MariaDB.
 
 ```bash
-# 1. Database
-createuser -s mirro && createdb -O mirro mirro   # password: mirro, or set your own in the .env files
-
-# 2. API (http://127.0.0.1:8000)
+# API (also serves the built web app) on http://127.0.0.1:8000
 cd apps/api
-cp .env.example .env && composer install && php artisan key:generate
-php artisan migrate
-php artisan serve --port=8000          # terminal 1
-php artisan queue:work                  # terminal 2, runs the AI facilitator jobs
+cp .env.example .env              # set DB_*, APP_URL=http://127.0.0.1:8000, APP_ENV=local, APP_DEBUG=true
+composer install && php artisan key:generate && php artisan migrate
+PHP_CLI_SERVER_WORKERS=8 php artisan serve --port=8000
 
-# 3. Sync server (http://127.0.0.1:4000)
-cd apps/sync && npm install
-cp .env.example .env && npm start       # terminal 3
-
-# 4. Web app (http://127.0.0.1:5173)
+# Web app with hot reload on http://127.0.0.1:5173 (forwards /api to :8000)
 cd apps/web && npm install && npm run dev
+# or build it into apps/api/public/app:  npm run build
 ```
 
-Or run everything in one container: `docker compose up --build`, then open http://localhost:8080.
+### Environment (`apps/api/.env`)
 
-### Environment
-
-`apps/api/.env.example` and `apps/sync/.env.example` list every setting. The important ones:
-
-| Variable | Used by | Meaning |
-|---|---|---|
-| `DATABASE_URL` / `DB_*` | sync, api | The same Postgres database for both |
-| `SYNC_INTERNAL_SECRET` | sync, api | Shared secret for the API to call the sync server's internal routes |
-| `EVAL_HOOKS` | api | `true` turns on `POST /api/eval/session` for the automated tests |
-| `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL` | api | Any OpenAI-compatible chat endpoint. Without a key the facilitator uses a simple built-in fallback |
+| Variable | Meaning |
+|---|---|
+| `DB_*` | MySQL / MariaDB connection |
+| `EVAL_HOOKS` | `true` turns on `POST /api/eval/session` for the automated tests |
+| `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL` | Any OpenAI-compatible chat endpoint. Without a key the facilitator uses a simple built-in fallback |
+| `INSTALL_KEY` | One-time web installer for hosts without SSH (see DEPLOY.md) |
 
 ## Feature status
 
@@ -61,10 +51,10 @@ Or run everything in one container: `docker compose up --build`, then open http:
 |---|---|---|
 | M1 | Auth, workspaces, boards, roles enforced on the server, share links | Done |
 | M2 | Infinite pan/zoom; sticky, rect, ellipse, text, connector, frame; select, move, resize; per-user undo/redo | Done |
-| M3 | CRDT sync, live cursors and names, 10+ editors, reconnect and offline merge | Done |
-| M4 | Updates + snapshot compaction, version history with restore, fast load at 2,000 objects | Done: 2,000 objects sync in about 0.1 s locally (356 KB), see `apps/sync/scripts/load-test.js` |
+| M3 | CRDT sync, live cursors and names, 10+ editors, reconnect and offline merge | Done (HTTP sync about twice a second) |
+| M4 | Merged state + write log with compaction, version history with restore, 2,000-object board under 2 s | Done: 2,000 objects load in about 35 ms server time locally |
 | M5 | Comments and @mentions on objects, notifications | Done |
-| M6 | AI cluster, text to diagram, board summary; async with progress; lands as a CRDT edit; undoable | Done |
+| M6 | AI cluster, text to diagram, board summary; async with progress; lands as CRDT writes; undoable for everyone | Done |
 | G1 | Export PNG/SVG/PDF (PDF through the print dialog), retro and user-journey templates | Done |
 | G2 | Smooth panning at 2,000 objects | Done: off-screen objects are not drawn |
 | Bonus | Voice to stickies, AI critique, 2 instances with Redis | Not started |
@@ -84,31 +74,22 @@ curl -X PATCH $URL/api/boards/$BOARD/objects/$ID -H "Authorization: Bearer $TOKE
   -H 'Content-Type: application/json' -d '{"x":300}'
 ```
 
-The objects endpoints are served by the sync server and edit the same Yjs document as the canvas,
-so open browsers see the change at once. Viewers and commenters get `403` on writes.
+These endpoints write to the same CRDT as the canvas, so open browsers show the change on their
+next sync. Viewers and commenters get `403` on writes.
 
 ## Tests
 
 ```bash
-cd apps/api && php artisan test            # roles, share links, mentions, eval hook
-cd apps/sync && npm test                    # needs api + sync running with EVAL_HOOKS=true:
-                                            # 6 concurrent editors, read-only roles, offline merge
+cd apps/api && php artisan test     # CRDT merge rules, roles, share links, mentions, eval hook
+cd apps/web && API_URL=http://127.0.0.1:8000 npm test
+#   needs the API running with EVAL_HOOKS=true. Uses the browser's own sync code:
+#   6 concurrent editors, live REST edits, read-only roles, offline merge,
+#   per-user undo, AI edit + undo for everyone, version restore
+cd apps/web && API_URL=$URL node scripts/load-test.js   # 2,000-object board
 ```
-
-## Load test
-
-```bash
-cd apps/sync && API_URL=$URL SYNC_URL=$URL node scripts/load-test.js
-# created 2000 objects in 1506 ms
-# cold load: 2000 objects synced in 91 ms (355758 bytes)   <- local machine
-```
-
-## Deploy
-
-See [DEPLOY.md](DEPLOY.md): one Docker image plus Postgres, on a VPS or a free host.
 
 ## AI usage log
 
 | Where | Tool | What it did | What I checked or changed |
 |---|---|---|---|
-| Whole project | Claude (Anthropic), as a pair programmer | Proposed the architecture and wrote first drafts of the three apps | _fill in as you review each part_ |
+| Whole project | Claude (Anthropic), as a pair programmer | Proposed the architecture and wrote first drafts of the app | _fill in as you review each part_ |

@@ -34,4 +34,13 @@ export async function api (path, { method = 'GET', body } = {}) {
   return data
 }
 
-export const wsUrl = () => `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`
+/** For the board store: throws errors that carry the HTTP status. */
+export async function request (method, path, body) {
+  const res = await fetch(`/api${path}`, {
+    method,
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json', Authorization: `Bearer ${auth.token}` },
+    body: body ? JSON.stringify(body) : undefined,
+  })
+  if (!res.ok) { const e = new Error(`HTTP ${res.status}`); e.status = res.status; throw e }
+  return res.json()
+}

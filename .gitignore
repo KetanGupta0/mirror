@@ -4,4 +4,4 @@ dist/
 .env.local
 *.log
 .DS_Store
-.env.prod
+mirro-hostinger.zip

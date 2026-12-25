@@ -6,7 +6,7 @@
       <span class="badge">{{ role }}</span>
       <span class="status" :class="status">{{ statusText }}</span>
       <div class="people">
-        <span v-for="p in present" :key="p.clientId" class="avatar" :style="{ background: p.color }" :title="p.name">{{ p.name[0] }}</span>
+        <span v-for="p in present" :key="p.client" class="avatar" :style="{ background: p.color }" :title="p.name">{{ p.name[0] }}</span>
       </div>
       <button v-if="role === 'owner'" @click="panel = 'share'">Share</button>
       <select class="menu" @change="exportAs($event)"><option value="">Export</option><option value="png">PNG</option><option value="svg">SVG</option><option value="pdf">PDF</option></select>
@@ -18,8 +18,8 @@
     <div class="tools" v-if="canEdit">
       <button v-for="t in tools" :key="t.id" :class="{ on: tool === t.id }" :title="t.title" @click="setTool(t.id)">{{ t.label }}</button>
       <hr />
-      <button title="Undo your last change (Ctrl+Z)" :disabled="!canUndo" @click="board.undo.undo()">↶</button>
-      <button title="Redo (Ctrl+Shift+Z)" :disabled="!canRedo" @click="board.undo.redo()">↷</button>
+      <button title="Undo your last change (Ctrl+Z)" :disabled="!canUndo" @click="board.undo()">↶</button>
+      <button title="Redo (Ctrl+Shift+Z)" :disabled="!canRedo" @click="board.redo()">↷</button>
     </div>
     <div class="tools" v-else>
       <button :class="{ on: tool === 'select' }" @click="setTool('select')">Select</button>
@@ -129,8 +129,8 @@
     </aside>
 
     <div class="toasts">
-      <div v-for="e in recentAi" :key="e.jobId" class="toast">
-        AI edit by {{ e.by }}: {{ e.created }} added, {{ e.updated }} moved
+      <div v-for="e in recentAi" :key="e.id" class="toast">
+        AI {{ e.type }}: {{ e.created }} added, {{ e.updated }} moved
         <button v-if="canEdit" @click="undoAi(e)">Undo</button>
       </div>
       <div v-if="toast" class="toast">{{ toast }}</div>
@@ -140,10 +140,9 @@
 
 <script setup>
 import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
-import { api, auth } from '../lib/api.js'
-import { connectBoard } from '../lib/board.js'
-import { CanvasView } from '../lib/canvas.js'
-import * as Y from 'yjs'
+import { api, auth, request } from '../lib/api.js'
+import { BoardStore } from '../lib/crdt.js'
+import { CanvasView, newId } from '../lib/canvas.js'
 import { exportPng, exportSvg, exportPdf, insertTemplate } from '../lib/export.js'
 
 const props = defineProps({ id: String })
@@ -158,7 +157,7 @@ let board = null; let view = null
 
 const canEdit = computed(() => role.value === 'owner' || role.value === 'editor')
 const canComment = computed(() => canEdit.value || role.value === 'commenter')
-const statusText = computed(() => ({ connected: 'Live', connecting: 'Connecting…', disconnected: 'Offline: changes saved locally' }[status.value]))
+const statusText = computed(() => ({ connected: 'Live', connecting: 'Connecting…', offline: 'Offline: changes saved locally', denied: 'No access' }[status.value]))
 const tools = [
   { id: 'select', label: '➤', title: 'Select and move (V)' },
   { id: 'hand', label: '✋', title: 'Pan (H, or hold Space)' },
@@ -179,47 +178,50 @@ onMounted(async () => {
     role.value = info.value.role
   } catch (e) { flash(e.message); return }
 
-  board = connectBoard(props.id, auth.token, auth.user)
-  board.provider.on('status', e => { status.value = e.status })
-  const aw = board.provider.awareness
-  const refreshPeople = () => {
-    present.value = [...aw.getStates().entries()].filter(([, s]) => s.user).map(([clientId, s]) => ({ clientId, ...s.user }))
-  }
-  aw.on('change', refreshPeople); refreshPeople()
+  board = new BoardStore({ boardId: props.id, request, storage: window.localStorage, user: auth.user })
+  board.on('status', s => { status.value = s })
+  board.on('presence', peers => {
+    present.value = [{ client: 'me', name: auth.user.name, color: '#4f46e5' }, ...peers]
+  })
+  board.on('ai', list => { aiList.value = list })
+  document.addEventListener('visibilitychange', onVisibility)
 
   view = new CanvasView(stageEl.value, {
-    doc: board.doc, objects: board.objects, awareness: aw, readOnly: !canEdit.value,
+    store: board, readOnly: !canEdit.value,
     onSelect: ids => { selected.value = ids },
     onEditText: startEdit,
     onView: v => { scale.value = v.scale },
   })
   view.onToolReset = () => { tool.value = 'select' }
-  const undoState = () => { canUndo.value = board.undo.undoStack.length > 0; canRedo.value = board.undo.redoStack.length > 0 }
-  board.undo.on('stack-item-added', undoState); board.undo.on('stack-item-popped', undoState)
-  board.aiLog.observe(() => { aiLogTick.value++ })
-  board.provider.once('sync', () => setTimeout(() => view.zoomToFit(), 50))
+  board.on('undo', () => { canUndo.value = board.undoStack.length > 0; canRedo.value = board.redoStack.length > 0 })
+  let fitted = false
+  board.on('change', () => { if (!fitted && board.size) { fitted = true; setTimeout(() => view.zoomToFit(), 50) } })
+  board.start()
   window.addEventListener('keydown', onKey)
   loadNotifications(); notifTimer = setInterval(loadNotifications, 20000)
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKey)
+  document.removeEventListener('visibilitychange', onVisibility)
   clearInterval(notifTimer); clearInterval(aiTimer)
-  view?.destroy(); board?.destroy()
+  view?.destroy(); board?.stop()
 })
+
+function onVisibility () { if (board) { board.hidden = document.hidden; if (!document.hidden) board.kick() } }
 
 function onKey (e) {
   if (['INPUT', 'TEXTAREA'].includes(e.target.tagName)) return
   const k = e.key.toLowerCase()
-  if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); e.shiftKey ? board.undo.redo() : board.undo.undo(); return }
-  if ((e.ctrlKey || e.metaKey) && k === 'y') { e.preventDefault(); board.undo.redo(); return }
+  if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); e.shiftKey ? board.redo() : board.undo(); return }
+  if ((e.ctrlKey || e.metaKey) && k === 'y') { e.preventDefault(); board.redo(); return }
   if (!canEdit.value && !['v', 'h'].includes(k)) return
   if ((k === 'delete' || k === 'backspace') && selected.value.length) {
-    board.doc.transact(() => {
+    board.transact(() => {
       for (const id of selected.value) {
-        board.objects.delete(id)
+        board.delete(id)
         // Remove connectors that pointed at a deleted shape
-        board.objects.forEach((m, cid) => { if (m.get('type') === 'connector' && (m.get('from') === id || m.get('to') === id)) board.objects.delete(cid) })
+        board.forEach((d, cid) => { if (d.type === 'connector' && (d.from === id || d.to === id)) board.delete(cid) })
       }
     })
     view.select([])
@@ -232,11 +234,11 @@ function onKey (e) {
 // ---------- text editing ----------
 async function startEdit (id) {
   const box = view.screenBox(id)
-  const m = board.objects.get(id)
+  const m = board.get(id)
   if (!box || !m) return
-  const isFrame = m.get('type') === 'frame'
+  const isFrame = m.type === 'frame'
   editing.value = {
-    id, text: m.get('text') || '',
+    id, text: m.text || '',
     style: {
       left: box.left + 'px', top: (isFrame ? box.top - 30 * box.scale : box.top) + 'px',
       width: box.width + 'px', height: (isFrame ? 30 * box.scale : box.height) + 'px',
@@ -248,21 +250,18 @@ async function startEdit (id) {
 function commitText () {
   if (!editing.value) return
   const { id, text } = editing.value
-  const m = board.objects.get(id)
-  if (m && m.get('text') !== text) m.set('text', text)
+  const m = board.get(id)
+  if (m && m.text !== text) board.set(id, { text })
   editing.value = null
 }
 
 // ---------- AI facilitator ----------
-const diagramPrompt = ref(''); const aiJob = ref(null); const aiError = ref(''); const aiLogTick = ref(0)
+const diagramPrompt = ref(''); const aiJob = ref(null); const aiError = ref(''); const aiList = ref([])
 let aiTimer = null
 const aiBusy = computed(() => aiJob.value && ['queued', 'running'].includes(aiJob.value.status))
-const selectedStickies = computed(() => selected.value.filter(id => board?.objects.get(id)?.get('type') === 'sticky').length)
-const recentAi = computed(() => {
-  void aiLogTick.value
-  if (!board) return []
-  return board.aiLog.toArray().filter(e => !e.undone && Date.now() - e.at < 120000).slice(-2)
-})
+const selectedStickies = computed(() => selected.value.filter(id => board?.get(id)?.type === 'sticky').length)
+// Recent AI edits come with every sync, so everyone on the board sees them and can undo them.
+const recentAi = computed(() => aiList.value.filter(e => e.status === 'done').slice(0, 2))
 async function runAi (type) {
   aiError.value = ''
   const c = view.viewportCenter()
@@ -279,9 +278,8 @@ async function runAi (type) {
   } catch (e) { aiError.value = e.message }
 }
 async function undoAi (entry) {
-  try { await api(`/ai-jobs/${entry.jobId}/undo`, { method: 'POST' }); flash('AI edit undone for everyone') } catch (e) { flash(e.message) }
+  try { await api(`/ai-jobs/${entry.id}/undo`, { method: 'POST' }); flash('AI edit undone for everyone') } catch (e) { flash(e.message) }
 }
-setInterval(() => { aiLogTick.value++ }, 15000)
 
 // ---------- comments + mentions ----------
 const comments = ref([]); const commentText = ref(''); const replyText = reactive({})
@@ -332,15 +330,15 @@ async function restore (v) {
 function exportAs (e) {
   const kind = e.target.value; e.target.value = ''
   const name = (info.value?.board?.name || 'mirro-board').replace(/[^\w-]+/g, '-')
-  if (kind === 'png') exportPng(board.objects, name)
-  if (kind === 'svg') exportSvg(board.objects, name)
-  if (kind === 'pdf') exportPdf(board.objects, name)
+  if (kind === 'png') exportPng(board, name)
+  if (kind === 'svg') exportSvg(board, name)
+  if (kind === 'pdf') exportPdf(board, name)
 }
 function addTemplate (e) {
   const key = e.target.value; e.target.value = ''
   if (!key) return
   const c = view.viewportCenter()
-  insertTemplate(Y, board.doc, board.objects, key, { x: c.x - 480, y: c.y - 260 }, auth.user.id)
+  insertTemplate(board, key, { x: c.x - 480, y: c.y - 260 }, auth.user.id, newId)
   flash('Template added')
 }
 

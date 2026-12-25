@@ -1,96 +1,107 @@
 # Mirro architecture
 
+The host is PHP shared hosting, so there is no Node process, no WebSocket server and no queue
+daemon. Everything is one Laravel app; realtime runs over short HTTP requests.
+
 ## Diagram
 
 ```
-                 ┌──────────────────────── one container ────────────────────────┐
- Browser         │  Caddy / FrankenPHP (:8080)                                    │
- ┌──────────┐    │   ├─ /ws/{board}            ─► Node sync server (:4000)        │
- │ Vue +    │◄──►│   ├─ /api/boards/*/objects  ─► Node sync server                │
- │ Konva +  │    │   ├─ /api/boards/*/versions ─► Node sync server                │
- │ Yjs doc  │    │   ├─ /api/*                 ─► Laravel (PHP)                   │
- │ IndexedDB│    │   └─ /*                     ─► built web app                   │
- └──────────┘    │                                                                │
-                 │  Laravel ── dispatch ──► queue (Postgres) ──► AI worker        │
-                 │                                   │ LLM API (OpenAI-compatible)  │
-                 │                                   └─► sync /internal/ai-apply  │
-                 └──────────────────────────────┬─────────────────────────────────┘
-                                                ▼
-                                           Postgres
+ Browser (Vue + Konva)                         Shared hosting (Apache/LiteSpeed + PHP)
+ ┌───────────────────────────┐                 ┌──────────────────────────────────────────┐
+ │ CRDT replica (BoardStore)  │  POST /sync    │ Laravel                                   │
+ │  - objects + field clocks  │ ─────────────► │  SyncController ─► BoardDoc (CRDT merge)  │
+ │  - outbox of my writes     │  every ~0.5 s  │        │                   │              │
+ │  - my undo stack           │ ◄───────────── │        ▼                   ▼              │
+ │ local storage (offline)    │  others' writes│  board_ops (log)   board_objects (state)  │
+ └───────────────────────────┘  + cursors     │                                           │
+                                               │  AI facilitator: runs after the response  │
+                                               │  is sent ─► LLM API ─► BoardDoc writes     │
+                                               │  Cache (files): cursors, a few seconds     │
+                                               └──────────────────────┬───────────────────┘
+                                                                      ▼
+                                                                MySQL / MariaDB
 ```
 
-## Data model
+## The CRDT
 
-| Table | Owner | Purpose |
-|---|---|---|
-| users, personal_access_tokens | api | Accounts and Sanctum tokens. The sync server checks the same tokens |
-| workspaces, workspace_members(role) | api | Teams and their default role |
-| boards, board_members(role) | api | A board role (from a share link or invite) overrides the workspace role |
-| share_links(token, role) | api | Revocable links that add the opener with a role |
-| comments(object_id, parent_id) | api | Threads attached to a canvas object id |
-| notifications | api | Laravel database notifications for @mentions |
-| ai_jobs(type, status, progress, result) | api | AI facilitator runs, polled by the UI |
-| board_updates(seq, data) | sync | Every incremental Yjs update, append-only |
-| board_snapshots(data, last_seq) | sync | One compacted state per board, covers updates up to last_seq |
-| board_versions(label, data) | sync | Named restore points |
+A board is a map of objects; each object is a map of fields (`type, x, y, w, h, text, color, from,
+to, z, createdBy, aiJob, _del`). Each field is a **last-writer-wins register**: it stores a value and
+the timestamp of the write that set it.
 
-The canvas itself is one Yjs document per board:
+- Timestamps are hybrid logical clocks: `<ms>-<counter>-<client id>`, fixed width so they compare as
+  strings. A browser's next timestamp is always later than any it has seen, so causally later edits win.
+- A write is accepted only if its timestamp is later than the field's current one. Merging is
+  therefore commutative, associative and idempotent: the same writes in any order, any number of
+  times, give the same board. Browsers and the server run the same rule (`crdt.js`, `BoardDoc.php`).
+- Exact ties (same ms and counter) are broken by the client id, so every replica picks the same winner.
+- Deleting sets `_del`. A delete and a concurrent edit are ordered by their timestamps like any write.
 
-- `objects`: `Y.Map<objectId, Y.Map>` with fields `type, x, y, w, h, text, color, from, to, z, createdBy, aiJob`
-- `aiLog`: `Y.Array` of AI edits, so every browser can show "AI edit, Undo"
+**How a conflict is resolved:** two people moving the same sticky at once: the later timestamp wins
+`x` and `y`, everywhere. One moves it while the other types: different fields, both survive.
 
-## How a conflict is resolved
+## Sync
 
-Each object is its own `Y.Map`, and each field is a separate entry. So two people editing the same
-sticky at once do not conflict unless they change the same field: one moves it (`x`, `y`) while the
-other types (`text`), and both changes survive. When both change the same field, Yjs keeps one value
-by a fixed rule (the update with the higher client id wins for concurrent sets), and every replica
-applies the same rule, so all browsers end with the same board without a server deciding. Creating
-and deleting objects are map inserts and deletes, which commute in the same way.
+1. Opening a board: `GET /state` returns every object with its field timestamps and the log
+   position (`seq`) it covers.
+2. Every ~0.5 s (3 s in a background tab) the browser calls `POST /sync` with its new writes, its
+   cursor, and its `seq`. The server merges the writes, then returns the writes from others after
+   that `seq`, the other people's cursors, and recent AI edits.
+3. While merging, the server locks the board row, so log positions follow commit order and a
+   poller can never skip a write.
+4. Offline: writes stay in the browser's outbox (saved in local storage with the board). When the
+   connection returns they are sent, and the merge rule makes the result the same as if they had
+   been online.
 
 ## How snapshots and updates are stored
 
-1. Every change, from any source, is one Yjs update. The sync server appends it to `board_updates`
-   in order (one write chain per board, so order is kept).
-2. Every 300 updates, and when the last person leaves a board, the server writes the full state
-   (`Y.encodeStateAsUpdate`) to `board_snapshots` with the last sequence number it covers, and
-   deletes those updates in the same database transaction.
-3. Loading a board = apply the snapshot, then the few updates after it. A 2,000-object board is one
-   binary snapshot of a few hundred KB, sent to the browser in the first sync message.
-4. A version is a saved full state. Restoring it computes the difference to the live document and
-   applies it as a normal edit, so it reaches everyone and the current state is saved as a version first.
+- `board_objects` is the merged state (the snapshot): one row per object with its values and field
+  timestamps. Loading a 2,000-object board is one query.
+- `board_ops` is the append-only log of accepted writes with an increasing `seq`, which pollers read.
+- Compaction: since the snapshot is always current, old log entries are only needed by a browser
+  that was away for very long. Saving a version prunes the log beyond the last 50,000 writes; a
+  browser behind that point gets `reset` and reloads the snapshot.
+- `board_versions` stores named copies of the state. Restoring one writes the difference as normal
+  writes, so it reaches everyone; the current board is saved as a version first.
 
 ## How an AI edit stays undoable for everyone
 
-The AI worker never writes to the canvas directly. It sends a list of operations to the sync server,
-which applies them in **one transaction whose origin is that AI job**. A `Y.UndoManager` that tracks
-only that origin is kept for the job. "Undo" (any editor, from any browser) calls that manager, which
-reverts exactly the AI's changes. Edits that people made after the AI ran are kept, because Yjs undo
-works on the CRDT items the transaction created, not on a saved copy of the board. If the server
-restarted in between, it falls back to the stored result (ids it created and old positions).
+The AI job runs after the HTTP response is sent (no queue daemon), with progress polled by the UI.
+The model only decides content (themes, nodes, summary); the server lays it out and writes it as
+normal CRDT writes, recording what it created and the old and new values of what it moved. Any
+editor can press Undo (every browser sees the recent AI edit in its sync reply). Undo deletes what
+the AI created and restores old values only for fields that still hold the AI's value, so edits
+people made after the AI ran are kept.
 
-Per-user undo in the browser uses a separate `Y.UndoManager` that tracks only local transactions, so
-Ctrl+Z never reverts another person's work.
+Per-user undo in the browser keeps a stack of this browser's own writes with their previous values;
+Ctrl+Z writes the previous values back, so it never reverts another person's work.
 
 ## Permissions
 
-- Laravel checks the role on every API route (`Board::allows`).
-- The sync server checks the token and role when a WebSocket opens and on every REST call. Viewer and
-  commenter sockets are read-only: the server answers their sync requests but drops any update they
-  send, so a modified client cannot change the board.
+Roles: owner > editor > commenter > viewer. A board role (share link or invite) overrides the
+workspace role. Every API route checks it on the server (`Board::allows`). `/sync` rejects writes
+from viewers and commenters with 403, so a modified client cannot change the board.
 
-## Offline
+## Data model
 
-The browser keeps the document in IndexedDB. Offline edits go into the local Yjs document; when the
-socket reconnects, the sync handshake exchanges state vectors and each side sends only what the
-other is missing, so offline and online edits merge.
+| Table | Purpose |
+|---|---|
+| users, personal_access_tokens | Accounts and Sanctum tokens |
+| workspaces, workspace_members(role) | Teams and their default role |
+| boards, board_members(role) | A board role overrides the workspace role |
+| share_links(token, role) | Revocable links that add the opener with a role |
+| board_objects(data, clocks) | Merged CRDT state |
+| board_ops(seq, object, field, value, ts) | Log of accepted writes |
+| board_versions | Restore points |
+| comments(object_id, parent_id) | Threads on an object |
+| notifications | @mention notifications |
+| ai_jobs(type, status, progress, result) | AI runs and what they changed |
 
 ## Trade-offs and what was cut
 
-- **One container:** simple to deploy and keep up until 31 Jan, but the sync server is one process.
-  Scaling to two instances would need Redis pub/sub between them (a bonus item, not done).
+- **HTTP polling, not WebSockets:** the host runs PHP only. Edits and cursors arrive within about
+  half a second instead of instantly, and each open board makes about two small requests a second.
 - **Last-writer-wins per field:** two people typing in the same sticky at the same moment keep one
-  text, not a character-level merge. A `Y.Text` per object would fix it at more cost per object.
-- **Layout by code, content by the model:** the LLM only decides themes, nodes and summary; the
-  server lays them out, so the result is always clean and editable.
-- **Not done:** voice, AI critique, multi-instance realtime.
+  text, not a character-level merge.
+- **Clock skew:** a browser whose clock runs far ahead can win more ties for a while; the server's
+  own writes (test hooks, AI, restore) always take a timestamp later than the field's current one.
+- **Not done:** voice to stickies, AI critique, multi-instance realtime.

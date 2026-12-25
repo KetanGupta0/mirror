@@ -35,11 +35,6 @@ return [
         ],
     ],
 
-    'sync' => [
-        'url' => env('SYNC_INTERNAL_URL', 'http://127.0.0.1:4000'),
-        'secret' => env('SYNC_INTERNAL_SECRET', 'change-me'),
-    ],
-
     // Any OpenAI-compatible chat endpoint (OpenAI, Groq, Gemini's OpenAI endpoint, OpenRouter...).
     // With no key, the AI worker uses a simple built-in fallback so the feature still works.
     'llm' => [
