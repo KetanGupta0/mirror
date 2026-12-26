@@ -45,7 +45,7 @@ cd apps/web && npm install && npm run dev
 |---|---|
 | `DB_*` | MySQL / MariaDB connection |
 | `EVAL_HOOKS` | `true` turns on `POST /api/eval/session` for the automated tests |
-| `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL` | Any OpenAI-compatible chat endpoint. Without a key the facilitator uses a simple built-in fallback |
+| `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL` | Any OpenAI-compatible chat endpoint, for example Groq's free tier: `https://api.groq.com/openai/v1` with `llama-3.3-70b-versatile`. Without a key, or if the provider fails, the facilitator uses a simple built-in fallback |
 | `INSTALL_KEY` | One-time web installer for hosts without SSH (see DEPLOY.md) |
 
 ## Feature status
