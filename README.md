@@ -8,8 +8,9 @@ Built for India AI Open 2026, Round 2 (Full Stack Developer, Scale). It runs on 
 hosting: no Node, WebSockets or background daemon are needed on the server.
 
 - **Live link:** https://ornate-darkred-weasel-49.hostingersite.com
-- **Test login (owner):** `owner@mirro-demo.test` / password: _PASSWORD_HERE_
-- **Other roles:** sign up with any email, then open a share link (editor, commenter or viewer) that
+- **Try it:** sign up on the live site with any email (no verification needed). You own every board
+  you create.
+- **Other roles:** sign up with a second email, then open a share link (editor, commenter or viewer) that
   the owner creates from the board's Share button. For automated tests, `POST /api/eval/session`
   returns a board with one token per role.
 
@@ -93,6 +94,15 @@ cd apps/web && API_URL=$URL node scripts/load-test.js   # 2,000-object board
 
 ## AI usage log
 
-| Where | Tool | What it did | What I checked or changed |
-|---|---|---|---|
-| Whole project | Claude (Anthropic), as a pair programmer | Proposed the architecture and wrote first drafts of the app | _fill in as you review each part_ |
+Claude (Anthropic) wrote most of the code in this repo as a pair programmer, in a cloud coding
+session, and authored the commits. I set the goals, made the deployment and provider decisions,
+deployed it and tested it live.
+
+| Part | What Claude did | What I did |
+|---|---|---|
+| Architecture | Proposed the PHP-only design: CRDT merge in Laravel, HTTP polling sync, op log + snapshots | Chose PHP-only so it runs on my Hostinger shared hosting |
+| Backend (Laravel) | Wrote the models, migrations, controllers, CRDT service, roles, AI jobs and tests | Uploaded it to Hostinger and ran the installer |
+| Web client (Vue + Konva) | Wrote the canvas, sync store, offline outbox, undo/redo, panels and export | Tested on the live site from my own devices (live sync between two browsers) |
+| AI facilitator | Wrote the prompts, the LLM client, the built-in fallback and AI undo | Picked Groq's free tier, set the key and model in `.env`, confirmed it draws diagrams live |
+| Debugging | Found a retired Groq model name (404 `model_not_found`) from the Groq log I shared | Spotted the failure in the Groq dashboard and changed the model |
+| Docs | Wrote README, ARCHITECTURE and DEPLOY | Followed DEPLOY to put the site live |
