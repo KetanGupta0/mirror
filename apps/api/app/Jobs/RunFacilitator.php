@@ -42,7 +42,7 @@ class RunFacilitator implements ShouldQueue
 
         $job->step(80, 'Placing it on the board');
         $applied = $doc->applyAi($job->board_id, $job->id, $ops);
-        $job->update(['status' => 'done', 'progress' => 100, 'message' => 'Done', 'result' => $applied]);
+        $job->update(['status' => 'done', 'progress' => 100, 'message' => $ai->note ?? 'Done', 'result' => $applied]);
     }
 
     /** Run now, in this process, recording any error on the job. */

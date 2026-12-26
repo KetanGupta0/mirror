@@ -14,7 +14,25 @@ use Illuminate\Support\Str;
  */
 class Facilitator
 {
+    /** Set when the AI provider failed and the built-in fallback was used instead. */
+    public ?string $note = null;
+
     public function __construct(private Llm $llm) {}
+
+    /** Ask the model; if it is not set up or fails (no credits, timeout), use the fallback. */
+    private function ask(string $system, string $user, callable $fallback): array
+    {
+        if ($this->llm->enabled()) {
+            try {
+                return $this->llm->json($system, $user);
+            } catch (\Throwable $e) {
+                $this->note = 'AI provider unavailable, used the built-in fallback';
+                report($e);
+            }
+        }
+
+        return $fallback();
+    }
 
     /** (a) Cluster selected sticky notes into labelled themes. */
     public function cluster(array $notes): array
@@ -24,12 +42,11 @@ class Facilitator
             throw new \InvalidArgumentException('Select at least 2 sticky notes to cluster.');
         }
 
-        $themes = $this->llm->enabled()
-            ? $this->llm->json(
-                'You group workshop sticky notes into 2 to 6 themes. Return {"themes":[{"label":"short theme name","note_ids":["id",...]}]}. Every note id must appear in exactly one theme.',
-                json_encode(array_map(fn ($n) => ['id' => $n['id'], 'text' => $n['text'] ?? ''], $notes))
-            )['themes'] ?? []
-            : $this->keywordThemes($notes);
+        $themes = $this->ask(
+            'You group workshop sticky notes into 2 to 6 themes. Return {"themes":[{"label":"short theme name","note_ids":["id",...]}]}. Every note id must appear in exactly one theme.',
+            json_encode(array_map(fn ($n) => ['id' => $n['id'], 'text' => $n['text'] ?? ''], $notes)),
+            fn () => ['themes' => $this->keywordThemes($notes)],
+        )['themes'] ?? [];
 
         // Any note the model forgot goes into "Other"
         $seen = collect($themes)->pluck('note_ids')->flatten()->all();
@@ -72,12 +89,11 @@ class Facilitator
     /** (b) Turn a text prompt into a diagram of shapes and connectors. */
     public function diagram(string $prompt, float $x, float $y): array
     {
-        $g = $this->llm->enabled()
-            ? $this->llm->json(
-                'You turn a request into a simple architecture or flow diagram. Return {"nodes":[{"id":"short_id","label":"text","kind":"service|database|user|queue|external"}],"edges":[{"from":"id","to":"id","label":"optional"}]}. Use 3 to 12 nodes.',
-                $prompt
-            )
-            : $this->chainGraph($prompt);
+        $g = $this->ask(
+            'You turn a request into a simple architecture or flow diagram. Return {"nodes":[{"id":"short_id","label":"text","kind":"service|database|user|queue|external"}],"edges":[{"from":"id","to":"id","label":"optional"}]}. Use 3 to 12 nodes.',
+            $prompt,
+            fn () => $this->chainGraph($prompt),
+        );
 
         $nodes = array_slice($g['nodes'] ?? [], 0, 20);
         $edges = $g['edges'] ?? [];
@@ -126,15 +142,14 @@ class Facilitator
             throw new \InvalidArgumentException('The board has no text to summarise yet.');
         }
 
-        $s = $this->llm->enabled()
-            ? $this->llm->json(
-                'You summarise a team whiteboard. Return {"summary":"3 to 6 sentences","action_items":["short action", ...]} with up to 8 action items.',
-                json_encode($texts)
-            )
-            : [
+        $s = $this->ask(
+            'You summarise a team whiteboard. Return {"summary":"3 to 6 sentences","action_items":["short action", ...]} with up to 8 action items.',
+            json_encode($texts),
+            fn () => [
                 'summary' => count($texts).' items on the board. Main topics: '.implode(', ', array_slice(array_map(fn ($t) => Str::limit($t['text'], 30), $texts), 0, 5)).'.',
                 'action_items' => array_slice(array_map(fn ($t) => 'Follow up: '.Str::limit($t['text'], 40), $texts), 0, 3),
-            ];
+            ],
+        );
 
         $items = array_slice($s['action_items'] ?? [], 0, 8);
         $ops = [
