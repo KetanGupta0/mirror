@@ -7,8 +7,11 @@ clusters sticky notes into themes, turns text into diagrams and summarises the b
 Built for India AI Open 2026, Round 2 (Full Stack Developer, Scale). It runs on plain PHP shared
 hosting: no Node, WebSockets or background daemon are needed on the server.
 
-- **Live link:** _added at deploy_
-- **Test logins:** _added at deploy_ (one per role: owner, editor, commenter, viewer)
+- **Live link:** https://ornate-darkred-weasel-49.hostingersite.com
+- **Test login (owner):** `owner@mirro-demo.test` / password: _PASSWORD_HERE_
+- **Other roles:** sign up with any email, then open a share link (editor, commenter or viewer) that
+  the owner creates from the board's Share button. For automated tests, `POST /api/eval/session`
+  returns a board with one token per role.
 
 ## What's inside
 
