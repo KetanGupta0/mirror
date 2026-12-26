@@ -26,7 +26,8 @@ class Facilitator
             try {
                 return $this->llm->json($system, $user);
             } catch (\Throwable $e) {
-                $this->note = 'AI provider unavailable, used the built-in fallback';
+                // Say why (status code and the provider's own message), never the key.
+                $this->note = 'AI provider unavailable, used the built-in fallback: '.Str::limit(preg_replace('/\s+/', ' ', $e->getMessage()), 150);
                 report($e);
             }
         }
